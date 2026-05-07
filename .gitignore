@@ -22,6 +22,9 @@
 .env.example
 .idea
 
+combined.log
+error.log
+
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
