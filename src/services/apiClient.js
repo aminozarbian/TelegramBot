@@ -24,7 +24,7 @@ const apiClient = axios.create({
 // Add API key to every request
 apiClient.interceptors.request.use((config) => {
     config.baseURL = API_SERVER_URL;
-    config.headers['x-api-key'] = API_SERVER_KEY;
+    config.headers['x-api-key'] = API_SERVER_KEY; 
     return config;
 });
 
