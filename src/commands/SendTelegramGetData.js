@@ -19,6 +19,7 @@ const { getPlatformSender } = require('../jobs/platform');
 const logger = require('../utils/logger');
 
 const cache = new Map();
+const inFlight = new Set();
 
 const SUPPLY_HEADERS = [
     'نام کالا',
@@ -108,14 +109,22 @@ const execute = async (schedule) => {
             return { success: true, sent: false, reason: `No products matching ${searchName}` };
         }
 
+        // Do not include schedule id in dedupe key so duplicated schedules cannot send the same report twice.
         const cacheKey = crypto.createHash('md5')
-            .update(JSON.stringify(productsExistsName) + chanelId + searchName + schedule._id)
+            .update(JSON.stringify(productsExistsName) + chanelId + searchName + nowDate + fileType)
             .digest('hex');
 
         if (cache.has(cacheKey)) {
             logger.info('SendTelegramGetData: Data already sent (cached), skipping');
             return { success: true, sent: false, reason: 'Already sent (cached)' };
         }
+
+        if (inFlight.has(cacheKey)) {
+            logger.info('SendTelegramGetData: Similar send already in progress, skipping duplicate execution');
+            return { success: true, sent: false, reason: 'Already sending (in-flight)' };
+        }
+
+        inFlight.add(cacheKey);
 
         const jalaliFormatted = moment(nowDate, 'jYYYY/jMM/jDD').format('jdddd مورخ jDD jMMMM jYYYY');
         const reportName = `آمار_عرضه_${displayName}_${jalaliFormatted}`;
@@ -168,18 +177,22 @@ const execute = async (schedule) => {
             typeMessage = 'captions_etela';
         }
 
-        const result = await dispatchMessage(schedule._id, typeMessage, {
-            data: message,
-            path: [filePath],
-        });
+        try {
+            const result = await dispatchMessage(schedule._id, typeMessage, {
+                data: message,
+                path: [filePath],
+            });
 
-        if (result && result.success && result.sent) {
-            cache.set(cacheKey, true);
-            setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+            if (result && result.success && result.sent) {
+                cache.set(cacheKey, true);
+                setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+            }
+
+            logger.info(`SendTelegramGetData completed: ${JSON.stringify(result)}`);
+            return result;
+        } finally {
+            inFlight.delete(cacheKey);
         }
-
-        logger.info(`SendTelegramGetData completed: ${JSON.stringify(result)}`);
-        return result;
 
     } catch (error) {
         logger.error(`SendTelegramGetData failed: ${error.message}`);

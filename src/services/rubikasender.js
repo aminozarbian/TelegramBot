@@ -39,6 +39,14 @@ function sleep(ms) {
     return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+function isStickerFolderLocalFile(mediaPath) {
+    return (
+        typeof mediaPath === 'string' &&
+        fs.existsSync(mediaPath) &&
+        mediaPath.includes(`${path.sep}sticker${path.sep}`)
+    );
+}
+
 function shouldRetryRubikaFileSend(error) {
     const message = error && error.message ? error.message : '';
     const permanentErrorPatterns = [
@@ -79,6 +87,25 @@ async function retryRubikaFileSend(operation, description) {
             const maxAttemptsText = retryConfig.maxAttempts > 0 ? retryConfig.maxAttempts : 'unlimited';
             logger.warn(
                 `Rubika ${description} attempt ${attempt}/${maxAttemptsText} failed: ${error.message}. ` +
+                `Retrying in ${delayMs}ms`
+            );
+            await sleep(delayMs);
+            attempt += 1;
+        }
+    }
+}
+
+async function retryRubikaFileSendUntilSuccess(operation, description, delayMs = DEFAULT_RUBIKA_SEND_RETRY_DELAY_MS) {
+    let attempt = 1;
+    while (true) {
+        try {
+            return await operation(attempt);
+        } catch (error) {
+            if (!shouldRetryRubikaFileSend(error)) {
+                throw error;
+            }
+            logger.warn(
+                `Rubika ${description} attempt ${attempt}/unlimited failed: ${error.message}. ` +
                 `Retrying in ${delayMs}ms`
             );
             await sleep(delayMs);
@@ -289,7 +316,7 @@ const sendPhoto = async (chatId, photo, caption, options = {}) => {
     initBot();
 
     try {
-        return await retryRubikaFileSend(async attempt => {
+        const sendOperation = async attempt => {
             logger.info(`Rubika photo send attempt ${attempt} to ${chatId}`);
             const photoId = await resolveRubikaMedia(photo, 'photo');
             const response = await bot.sendFile(chatId, photoId, caption, options);
@@ -298,7 +325,13 @@ const sendPhoto = async (chatId, photo, caption, options = {}) => {
             }
             logger.info(`Rubika photo sent to ${chatId}`);
             return response;
-        }, 'photo send');
+        };
+
+        if (isStickerFolderLocalFile(photo)) {
+            return await retryRubikaFileSendUntilSuccess(sendOperation, 'photo send');
+        }
+
+        return await retryRubikaFileSend(sendOperation, 'photo send');
     } catch (error) {
         logger.error(`Error sending Rubika photo: ${error.message}`);
         throw error;
@@ -329,13 +362,22 @@ const sendSticker = async (chatId, sticker, options = {}) => {
     initBot();
 
     try {
-        const stickerId = await resolveRubikaMedia(sticker, 'sticker');
-        const response = await bot.sendFile(chatId, stickerId, null, options);
-        if (!response.data || !response.data.message_id) {
-            throw new Error(`Rubika sendFile(sticker) did not return message_id: ${JSON.stringify(response)}`);
+        const sendOperation = async attempt => {
+            logger.info(`Rubika sticker send attempt ${attempt} to ${chatId}`);
+            const stickerId = await resolveRubikaMedia(sticker, 'sticker');
+            const response = await bot.sendFile(chatId, stickerId, null, options);
+            if (!response.data || !response.data.message_id) {
+                throw new Error(`Rubika sendFile(sticker) did not return message_id: ${JSON.stringify(response)}`);
+            }
+            logger.info(`Rubika sticker sent to ${chatId}`);
+            return response;
+        };
+
+        if (isStickerFolderLocalFile(sticker)) {
+            return await retryRubikaFileSendUntilSuccess(sendOperation, 'sticker send');
         }
-        logger.info(`Rubika sticker sent to ${chatId}`);
-        return response;
+
+        return await retryRubikaFileSend(sendOperation, 'sticker send');
     } catch (error) {
         logger.error(`Error sending Rubika sticker: ${error.message}`);
         throw error;

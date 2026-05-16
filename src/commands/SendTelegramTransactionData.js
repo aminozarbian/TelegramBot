@@ -20,6 +20,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 
 const cache = new Map();
+const inFlight = new Set();
 
 const TRANSACTION_HEADERS = [
     'نام کالا',
@@ -102,14 +103,22 @@ const execute = async (schedule) => {
             return { success: true, sent: false, reason: `No products matching ${searchName}` };
         }
 
+        // Do not include schedule id in dedupe key so duplicated schedules cannot send the same report twice.
         const cacheKey = crypto.createHash('md5')
-            .update(JSON.stringify(allProducts) + chanelId + searchName + schedule._id)
+            .update(JSON.stringify(allProducts) + chanelId + searchName + nowDate + fileType)
             .digest('hex');
 
         if (cache.has(cacheKey)) {
             logger.info('SendTelegramTransactionData: Data already sent (cached), skipping');
             return { success: true, sent: false, reason: 'Already sent (cached)' };
         }
+
+        if (inFlight.has(cacheKey)) {
+            logger.info('SendTelegramTransactionData: Similar send already in progress, skipping duplicate execution');
+            return { success: true, sent: false, reason: 'Already sending (in-flight)' };
+        }
+
+        inFlight.add(cacheKey);
 
         const jalaliFormatted = moment(nowDate, 'jYYYY/jMM/jDD').format('jdddd مورخ jDD jMMMM jYYYY');
         const reportName = `آمار_معاملات_${displayName}_${jalaliFormatted}`;
@@ -147,6 +156,7 @@ const execute = async (schedule) => {
         const avgPrice = hajmKoleGharadad > 0
             ? Math.round(allProducts.reduce((sum, item) => sum + (parseNum(item[4]) || 0), 0) / hajmKoleGharadad)
             : 0;
+        const percentToTenth = (value) => Number(value || 0).toFixed(1);
 
         const message = [
             displayName,
@@ -155,9 +165,9 @@ const execute = async (schedule) => {
             convertNumbersToFarsi(numberFormat(hajmKoleGharadad)),
             convertNumbersToFarsi(hajmArze ? Math.round((hajmKoleGharadad / hajmArze) * 100) : 0),
             convertNumbersToFarsi(numberFormat(bazarAsli)),
-            convertNumbersToFarsi(hajmKoleGharadad ? Math.round((bazarAsli / hajmKoleGharadad) * 100) : 0),
+            convertNumbersToFarsi(hajmKoleGharadad ? percentToTenth((bazarAsli / hajmKoleGharadad) * 100) : '0.0'),
             convertNumbersToFarsi(numberFormat(hajmMaching)),
-            convertNumbersToFarsi(hajmKoleGharadad ? Math.round((hajmMaching / hajmKoleGharadad) * 100) : 0),
+            convertNumbersToFarsi(hajmKoleGharadad ? percentToTenth((hajmMaching / hajmKoleGharadad) * 100) : '0.0'),
             convertNumbersToFarsi(numberFormat(naghdiTasvieh)),
             convertNumbersToFarsi(numberFormat(etebariTasvieh)),
             convertNumbersToFarsi(hajmKoleGharadad ? numberFormat(avgPrice) : 0),
@@ -172,18 +182,22 @@ const execute = async (schedule) => {
             typeMessage = 'captions_amar';
         }
 
-        const result = await dispatchMessage(schedule._id, typeMessage, {
-            data: message,
-            path: [filePath],
-        });
+        try {
+            const result = await dispatchMessage(schedule._id, typeMessage, {
+                data: message,
+                path: [filePath],
+            });
 
-        if (result && result.success && result.sent) {
-            cache.set(cacheKey, true);
-            setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+            if (result && result.success && result.sent) {
+                cache.set(cacheKey, true);
+                setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+            }
+
+            logger.info(`SendTelegramTransactionData completed: ${JSON.stringify(result)}`);
+            return result;
+        } finally {
+            inFlight.delete(cacheKey);
         }
-
-        logger.info(`SendTelegramTransactionData completed: ${JSON.stringify(result)}`);
-        return result;
 
     } catch (error) {
         logger.error(`SendTelegramTransactionData failed: ${error.message}`);

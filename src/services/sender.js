@@ -4,6 +4,7 @@ const path = require('path');
 const logger = require('../utils/logger');
 
 let bot;
+const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 
 const initBot = () => {
     if (!bot && process.env.TELEGRAM_BOT_TOKEN) {
@@ -25,15 +26,28 @@ const sendMessage = async (chatId, text) => {
 
 const sendPhoto = async (chatId, photoPath, caption) => {
     initBot();
-    try {
-        if (!fs.existsSync(photoPath)) {
-            throw new Error(`Photo not found at ${photoPath}`);
+    if (!fs.existsSync(photoPath)) {
+        throw new Error(`Photo not found at ${photoPath}`);
+    }
+
+    const isStickerFolderFile = photoPath.includes(`${path.sep}sticker${path.sep}`);
+    let attempt = 0;
+
+    while (true) {
+        attempt += 1;
+        try {
+            await bot.telegram.sendPhoto(chatId, { source: photoPath }, { caption: caption, parse_mode: 'Markdown' });
+            logger.info(`Photo sent to ${chatId}`);
+            return;
+        } catch (error) {
+            logger.error(`Error sending photo (attempt ${attempt}): ${error.message}`);
+
+            // For local sticker-folder assets, keep retrying until the image is sent.
+            if (!isStickerFolderFile) {
+                throw error;
+            }
+            await sleep(2000);
         }
-        await bot.telegram.sendPhoto(chatId, { source: photoPath }, { caption: caption, parse_mode: 'Markdown' });
-        logger.info(`Photo sent to ${chatId}`);
-    } catch (error) {
-        logger.error(`Error sending photo: ${error.message}`);
-        throw error;
     }
 };
 
@@ -53,18 +67,31 @@ const sendDocument = async (chatId, docPath, caption) => {
 
 const sendSticker = async (chatId, stickerPath) => {
     initBot();
-    try {
-        if (fs.existsSync(stickerPath)) {
-            // Local file
-            await bot.telegram.sendSticker(chatId, { source: stickerPath });
-        } else {
-            // Might be a file_id or URL
-            await bot.telegram.sendSticker(chatId, stickerPath);
+    const isLocalSticker = typeof stickerPath === 'string' && fs.existsSync(stickerPath);
+    const isStickerFolderFile = isLocalSticker && stickerPath.includes(`${path.sep}sticker${path.sep}`);
+    let attempt = 0;
+
+    while (true) {
+        attempt += 1;
+        try {
+            if (isLocalSticker) {
+                // Local file
+                await bot.telegram.sendSticker(chatId, { source: stickerPath });
+            } else {
+                // Might be a file_id or URL
+                await bot.telegram.sendSticker(chatId, stickerPath);
+            }
+            logger.info(`Sticker sent to ${chatId}`);
+            return;
+        } catch (error) {
+            logger.error(`Error sending sticker (attempt ${attempt}): ${error.message}`);
+
+            // For local sticker assets, keep retrying until Telegram accepts the file.
+            if (!isStickerFolderFile) {
+                throw error;
+            }
+            await sleep(2000);
         }
-        logger.info(`Sticker sent to ${chatId}`);
-    } catch (error) {
-        logger.error(`Error sending sticker: ${error.message}`);
-        throw error;
     }
 };
 
