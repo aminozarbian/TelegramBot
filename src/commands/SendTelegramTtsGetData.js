@@ -11,6 +11,22 @@ const platformConfig = require('../config/platform');
 const { getPlatformSender } = require('../jobs/platform');
 const { resolveProperties, getProperty, stripHtml } = require('../utils/helpers');
 const logger = require('../utils/logger');
+const DEFAULT_SEND_TIMEOUT_MS = 20000;
+
+function parseTimeoutMs(value, fallback) {
+    if (value === undefined || value === null || value === '') return fallback;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function withTimeout(promise, timeoutMs, label) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+        }),
+    ]);
+}
 
 /**
  * Escape Telegram Markdown special characters.
@@ -159,7 +175,12 @@ const dispatchMessage = async (scheduleId, typeMessageName, options = {}) => {
         }
 
         logger.info(`Dispatching ${typeMessage.type} to ${dataMessage.chatId} via ${sendMethodName}`);
-        await sendFn(sender, dataMessage, platform);
+        const sendTimeoutMs = parseTimeoutMs(process.env.PLATFORM_SEND_TIMEOUT_MS, DEFAULT_SEND_TIMEOUT_MS);
+        await withTimeout(
+            sendFn(sender, dataMessage, platform),
+            sendTimeoutMs,
+            `${platform} ${sendMethodName} (${typeMessage.type})`
+        );
 
         return { success: true, sent: true, type: typeMessage.type, chatId: dataMessage.chatId };
 

@@ -196,10 +196,11 @@ const execute = async (schedule) => {
                 if (!cache.startTime && !cache.statusEnd) {
                     cache.getData = true;
 
-                    await dispatchToAll(commandsSchedule, 'sticker_etela');
+                    // Send the start-time text first so a slow sticker provider does not block core notification.
                     await dispatchToAll(commandsSchedule, 'text_time_start', {
                         data: [start.format('HH:mm')],
                     });
+                    await dispatchToAll(commandsSchedule, 'sticker_etela');
 
                 } else if (cache.startTime && cache.startTime !== start.format('HH:mm:ss')) {
                     // Start time changed: send text_time_exp

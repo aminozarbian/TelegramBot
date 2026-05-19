@@ -5,6 +5,9 @@ const logger = require('../utils/logger');
 
 let bot;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const FILE_SEND_MAX_ATTEMPTS = 5;
+const FILE_SEND_RETRY_DELAY_MS = 60 * 1000;
+const FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS = 10 * 60 * 1000;
 
 const initBot = () => {
     if (!bot && process.env.TELEGRAM_BOT_TOKEN) {
@@ -30,7 +33,6 @@ const sendPhoto = async (chatId, photoPath, caption) => {
         throw new Error(`Photo not found at ${photoPath}`);
     }
 
-    const isStickerFolderFile = photoPath.includes(`${path.sep}sticker${path.sep}`);
     let attempt = 0;
 
     while (true) {
@@ -41,27 +43,42 @@ const sendPhoto = async (chatId, photoPath, caption) => {
             return;
         } catch (error) {
             logger.error(`Error sending photo (attempt ${attempt}): ${error.message}`);
-
-            // For local sticker-folder assets, keep retrying until the image is sent.
-            if (!isStickerFolderFile) {
-                throw error;
+            if (attempt % FILE_SEND_MAX_ATTEMPTS === 0) {
+                logger.warn(
+                    `Photo send failed ${FILE_SEND_MAX_ATTEMPTS} times. Waiting ${FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS}ms before retrying.`
+                );
+                await sleep(FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS);
+            } else {
+                await sleep(FILE_SEND_RETRY_DELAY_MS);
             }
-            await sleep(2000);
         }
     }
 };
 
 const sendDocument = async (chatId, docPath, caption) => {
     initBot();
-    try {
-        if (!fs.existsSync(docPath)) {
-            throw new Error(`Document not found at ${docPath}`);
+    if (!fs.existsSync(docPath)) {
+        throw new Error(`Document not found at ${docPath}`);
+    }
+
+    let attempt = 0;
+    while (true) {
+        attempt += 1;
+        try {
+            await bot.telegram.sendDocument(chatId, { source: docPath }, { caption: caption, parse_mode: 'Markdown' });
+            logger.info(`Document sent to ${chatId}`);
+            return;
+        } catch (error) {
+            logger.error(`Error sending document (attempt ${attempt}): ${error.message}`);
+            if (attempt % FILE_SEND_MAX_ATTEMPTS === 0) {
+                logger.warn(
+                    `Document send failed ${FILE_SEND_MAX_ATTEMPTS} times. Waiting ${FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS}ms before retrying.`
+                );
+                await sleep(FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS);
+            } else {
+                await sleep(FILE_SEND_RETRY_DELAY_MS);
+            }
         }
-        await bot.telegram.sendDocument(chatId, { source: docPath }, { caption: caption, parse_mode: 'Markdown' });
-        logger.info(`Document sent to ${chatId}`);
-    } catch (error) {
-        logger.error(`Error sending document: ${error.message}`);
-        throw error;
     }
 };
 
