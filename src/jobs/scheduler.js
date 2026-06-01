@@ -5,6 +5,7 @@ const cron = require('node-cron');
 const CommandSchedule = require('../models/CommandSchedule');
 const { processJob } = require('./processJob');
 const logger = require('../utils/logger');
+const { cleanupOldFiles } = require('../utils/cleanupStorage');
 const moment = require('moment-jalaali');
 
 const initScheduler = () => {
@@ -45,6 +46,16 @@ const initScheduler = () => {
 
         } catch (error) {
             logger.error(`Scheduler error: ${error.message}`);
+        }
+    });
+
+    // Run storage cleanup daily at 3:00 AM
+    cron.schedule('0 3 * * *', async () => {
+        try {
+            logger.info('Running daily storage cleanup...');
+            await cleanupOldFiles(2); // Delete files older than 2 days
+        } catch (error) {
+            logger.error(`Storage cleanup error: ${error.message}`);
         }
     });
 };

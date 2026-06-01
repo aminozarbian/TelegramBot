@@ -103,9 +103,10 @@ const execute = async (schedule) => {
             return { success: true, sent: false, reason: `No products matching ${searchName}` };
         }
 
-        // Do not include schedule id in dedupe key so duplicated schedules cannot send the same report twice.
+        // Include command_properties to allow different commands to send independently
         const cacheKey = crypto.createHash('md5')
-            .update(JSON.stringify(allProducts) + chanelId + searchName + nowDate + fileType)
+            .update(JSON.stringify(allProducts) + chanelId + searchName + nowDate + fileType + 
+                    (schedule.command_properties ? JSON.stringify(schedule.command_properties) : ''))
             .digest('hex');
 
         if (cache.has(cacheKey)) {
@@ -123,6 +124,8 @@ const execute = async (schedule) => {
         const jalaliFormatted = moment(nowDate, 'jYYYY/jMM/jDD').format('jdddd مورخ jDD jMMMM jYYYY');
         const reportName = `آمار_معاملات_${displayName}_${jalaliFormatted}`;
 
+        const timestamp = moment().format('YYYY-MM-DD_HH-mm');
+
         const storageDir = path.join(__dirname, '../../storage');
         if (!fs.existsSync(storageDir)) {
             fs.mkdirSync(storageDir, { recursive: true });
@@ -130,10 +133,10 @@ const execute = async (schedule) => {
 
         let filePath;
         if (fileType == 'pdf') {
-            filePath = path.join(storageDir, `transaction_${Date.now()}.pdf`);
+            filePath = path.join(storageDir, `ArtaFoolad_${timestamp}.pdf`);
             await generatePdf(TRANSACTION_HEADERS, allProducts, filePath);
         } else {
-            filePath = path.join(storageDir, `transaction_${Date.now()}.png`);
+            filePath = path.join(storageDir, `ArtaFoolad_${timestamp}.png`);
             await generateImage(TRANSACTION_HEADERS, allProducts, filePath);
         }
 

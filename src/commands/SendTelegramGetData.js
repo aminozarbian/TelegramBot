@@ -22,6 +22,7 @@ const cache = new Map();
 const inFlight = new Set();
 
 const SUPPLY_HEADERS = [
+    'تاریخ عرضه',
     'نام کالا',
     'نوع قرارداد',
     'قیمت پایه',
@@ -29,7 +30,6 @@ const SUPPLY_HEADERS = [
     'عرضه کننده',
     'نوع تسویه',
     'تاریخ تحویل',
-    'تاریخ عرضه',
     'کد عرضه',
 ];
 
@@ -109,9 +109,10 @@ const execute = async (schedule) => {
             return { success: true, sent: false, reason: `No products matching ${searchName}` };
         }
 
-        // Do not include schedule id in dedupe key so duplicated schedules cannot send the same report twice.
+        // Include command_properties to allow different commands to send independently
         const cacheKey = crypto.createHash('md5')
-            .update(JSON.stringify(productsExistsName) + chanelId + searchName + nowDate + fileType)
+            .update(JSON.stringify(productsExistsName) + chanelId + searchName + nowDate + fileType + 
+                    (schedule.command_properties ? JSON.stringify(schedule.command_properties) : ''))
             .digest('hex');
 
         if (cache.has(cacheKey)) {
@@ -129,6 +130,8 @@ const execute = async (schedule) => {
         const jalaliFormatted = moment(nowDate, 'jYYYY/jMM/jDD').format('jdddd مورخ jDD jMMMM jYYYY');
         const reportName = `آمار_عرضه_${displayName}_${jalaliFormatted}`;
 
+        const timestamp = moment().format('YYYY-MM-DD_HH-mm');
+
         const storageDir = path.join(__dirname, '../../storage');
         if (!fs.existsSync(storageDir)) {
             fs.mkdirSync(storageDir, { recursive: true });
@@ -136,10 +139,10 @@ const execute = async (schedule) => {
 
         let filePath;
         if (fileType === 'pdf') {
-            filePath = path.join(storageDir, `supply_${Date.now()}.pdf`);
+            filePath = path.join(storageDir, `ArtaFoolad_${timestamp}.pdf`);
             await generatePdf(SUPPLY_HEADERS, productsOriginName, filePath);
         } else {
-            filePath = path.join(storageDir, `supply_${Date.now()}.png`);
+            filePath = path.join(storageDir, `ArtaFoolad_${timestamp}.png`);
             await generateImage(SUPPLY_HEADERS, productsOriginName, filePath);
         }
 

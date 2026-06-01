@@ -7,7 +7,23 @@ let bot;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const FILE_SEND_MAX_ATTEMPTS = 5;
 const FILE_SEND_RETRY_DELAY_MS = 60 * 1000;
-const FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS = 10 * 60 * 1000;
+const STICKER_SEND_MAX_ATTEMPTS = 5;
+const DEFAULT_TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS = 60000;
+
+function parseTimeoutMs(value, fallback) {
+    if (value === undefined || value === null || value === '') return fallback;
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function withTimeout(promise, timeoutMs, label) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+        }),
+    ]);
+}
 
 const initBot = () => {
     if (!bot && process.env.TELEGRAM_BOT_TOKEN) {
@@ -35,7 +51,7 @@ const sendPhoto = async (chatId, photoPath, caption) => {
 
     let attempt = 0;
 
-    while (true) {
+    while (attempt < FILE_SEND_MAX_ATTEMPTS) {
         attempt += 1;
         try {
             await bot.telegram.sendPhoto(chatId, { source: photoPath }, { caption: caption, parse_mode: 'Markdown' });
@@ -43,14 +59,8 @@ const sendPhoto = async (chatId, photoPath, caption) => {
             return;
         } catch (error) {
             logger.error(`Error sending photo (attempt ${attempt}): ${error.message}`);
-            if (attempt % FILE_SEND_MAX_ATTEMPTS === 0) {
-                logger.warn(
-                    `Photo send failed ${FILE_SEND_MAX_ATTEMPTS} times. Waiting ${FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS}ms before retrying.`
-                );
-                await sleep(FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS);
-            } else {
-                await sleep(FILE_SEND_RETRY_DELAY_MS);
-            }
+            if (attempt >= FILE_SEND_MAX_ATTEMPTS) throw error;
+            await sleep(FILE_SEND_RETRY_DELAY_MS);
         }
     }
 };
@@ -62,22 +72,24 @@ const sendDocument = async (chatId, docPath, caption) => {
     }
 
     let attempt = 0;
-    while (true) {
+    while (attempt < FILE_SEND_MAX_ATTEMPTS) {
         attempt += 1;
         try {
-            await bot.telegram.sendDocument(chatId, { source: docPath }, { caption: caption, parse_mode: 'Markdown' });
+            const timeoutMs = parseTimeoutMs(
+                process.env.TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS,
+                DEFAULT_TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS
+            );
+            await withTimeout(
+                bot.telegram.sendDocument(chatId, { source: docPath }, { caption: caption, parse_mode: 'Markdown' }),
+                timeoutMs,
+                'Telegram sendDocument'
+            );
             logger.info(`Document sent to ${chatId}`);
             return;
         } catch (error) {
             logger.error(`Error sending document (attempt ${attempt}): ${error.message}`);
-            if (attempt % FILE_SEND_MAX_ATTEMPTS === 0) {
-                logger.warn(
-                    `Document send failed ${FILE_SEND_MAX_ATTEMPTS} times. Waiting ${FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS}ms before retrying.`
-                );
-                await sleep(FILE_SEND_WAIT_AFTER_MAX_ATTEMPTS_MS);
-            } else {
-                await sleep(FILE_SEND_RETRY_DELAY_MS);
-            }
+            if (attempt >= FILE_SEND_MAX_ATTEMPTS) throw error;
+            await sleep(FILE_SEND_RETRY_DELAY_MS);
         }
     }
 };
@@ -88,7 +100,7 @@ const sendSticker = async (chatId, stickerPath) => {
     const isStickerFolderFile = isLocalSticker && stickerPath.includes(`${path.sep}sticker${path.sep}`);
     let attempt = 0;
 
-    while (true) {
+    while (attempt < STICKER_SEND_MAX_ATTEMPTS) {
         attempt += 1;
         try {
             if (isLocalSticker) {
@@ -105,6 +117,9 @@ const sendSticker = async (chatId, stickerPath) => {
 
             // For local sticker assets, keep retrying until Telegram accepts the file.
             if (!isStickerFolderFile) {
+                throw error;
+            }
+            if (attempt >= STICKER_SEND_MAX_ATTEMPTS) {
                 throw error;
             }
             await sleep(2000);

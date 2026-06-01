@@ -13,9 +13,9 @@ const RUBIKA_FILE_TYPES = {
 
 const DEFAULT_RUBIKA_SEND_RETRY_DELAY_MS = 5000;
 const DEFAULT_RUBIKA_SEND_RETRY_MAX_DELAY_MS = 60000;
-const RUBIKA_MEDIA_SEND_MAX_ATTEMPTS_BEFORE_PAUSE = 5;
+const RUBIKA_MEDIA_SEND_MAX_ATTEMPTS = 5;
 const RUBIKA_MEDIA_SEND_RETRY_DELAY_MS = 60 * 1000;
-const RUBIKA_MEDIA_SEND_PAUSE_MS = 10 * 60 * 1000;
+const DEFAULT_RUBIKA_DOCUMENT_SEND_TIMEOUT_MS = 60000;
 
 function parseRetryNumber(value, fallback) {
     if (value === undefined || value === null || value === '') {
@@ -26,10 +26,27 @@ function parseRetryNumber(value, fallback) {
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
+function parseTimeoutMs(value, fallback) {
+    if (value === undefined || value === null || value === '') {
+        return fallback;
+    }
+
+    const parsed = Number(value);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function withTimeout(promise, timeoutMs, label) {
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            setTimeout(() => reject(new Error(`${label} timed out after ${timeoutMs}ms`)), timeoutMs);
+        }),
+    ]);
+}
+
 function getRubikaSendRetryConfig() {
     return {
-        // 0 means keep retrying until Rubika accepts and sends the file.
-        maxAttempts: parseRetryNumber(process.env.RUBIKA_FILE_SEND_MAX_ATTEMPTS, 0),
+        maxAttempts: parseRetryNumber(process.env.RUBIKA_FILE_SEND_MAX_ATTEMPTS, 5),
         delayMs: parseRetryNumber(process.env.RUBIKA_FILE_SEND_RETRY_DELAY_MS, DEFAULT_RUBIKA_SEND_RETRY_DELAY_MS),
         maxDelayMs: parseRetryNumber(
             process.env.RUBIKA_FILE_SEND_RETRY_MAX_DELAY_MS,
@@ -98,17 +115,26 @@ async function retryRubikaFileSend(operation, description) {
     }
 }
 
-async function retryRubikaFileSendUntilSuccess(operation, description, delayMs = DEFAULT_RUBIKA_SEND_RETRY_DELAY_MS) {
+async function retryRubikaFileSendUntilSuccess(
+    operation,
+    description,
+    delayMs = DEFAULT_RUBIKA_SEND_RETRY_DELAY_MS,
+    maxAttempts = 5
+) {
     let attempt = 1;
-    while (true) {
+    while (attempt <= maxAttempts) {
         try {
             return await operation(attempt);
         } catch (error) {
             if (!shouldRetryRubikaFileSend(error)) {
                 throw error;
             }
+            if (attempt >= maxAttempts) {
+                logger.error(`Rubika ${description} failed after ${attempt} attempt(s): ${error.message}`);
+                throw error;
+            }
             logger.warn(
-                `Rubika ${description} attempt ${attempt}/unlimited failed: ${error.message}. ` +
+                `Rubika ${description} attempt ${attempt}/${maxAttempts} failed: ${error.message}. ` +
                 `Retrying in ${delayMs}ms`
             );
             await sleep(delayMs);
@@ -119,7 +145,7 @@ async function retryRubikaFileSendUntilSuccess(operation, description, delayMs =
 
 async function retryRubikaMediaWithLongPause(operation, description) {
     let attempt = 1;
-    while (true) {
+    while (attempt <= RUBIKA_MEDIA_SEND_MAX_ATTEMPTS) {
         try {
             return await operation(attempt);
         } catch (error) {
@@ -127,21 +153,15 @@ async function retryRubikaMediaWithLongPause(operation, description) {
                 throw error;
             }
 
-            const shouldPause =
-                attempt % RUBIKA_MEDIA_SEND_MAX_ATTEMPTS_BEFORE_PAUSE === 0;
-            if (shouldPause) {
-                logger.warn(
-                    `Rubika ${description} failed ${RUBIKA_MEDIA_SEND_MAX_ATTEMPTS_BEFORE_PAUSE} times. ` +
-                    `Waiting ${RUBIKA_MEDIA_SEND_PAUSE_MS}ms before retrying.`
-                );
-                await sleep(RUBIKA_MEDIA_SEND_PAUSE_MS);
-            } else {
-                logger.warn(
-                    `Rubika ${description} attempt ${attempt}/unlimited failed: ${error.message}. ` +
-                    `Retrying in ${RUBIKA_MEDIA_SEND_RETRY_DELAY_MS}ms`
-                );
-                await sleep(RUBIKA_MEDIA_SEND_RETRY_DELAY_MS);
+            if (attempt >= RUBIKA_MEDIA_SEND_MAX_ATTEMPTS) {
+                logger.error(`Rubika ${description} failed after ${attempt} attempt(s): ${error.message}`);
+                throw error;
             }
+            logger.warn(
+                `Rubika ${description} attempt ${attempt}/${RUBIKA_MEDIA_SEND_MAX_ATTEMPTS} failed: ${error.message}. ` +
+                `Retrying in ${RUBIKA_MEDIA_SEND_RETRY_DELAY_MS}ms`
+            );
+            await sleep(RUBIKA_MEDIA_SEND_RETRY_DELAY_MS);
             attempt += 1;
         }
     }
@@ -377,7 +397,15 @@ const sendDocument = async (chatId, document, caption, options = {}) => {
         return await retryRubikaMediaWithLongPause(async attempt => {
             logger.info(`Rubika document send attempt ${attempt} to ${chatId}`);
             const documentId = await resolveRubikaMedia(document, 'document');
-            const response = await bot.sendFile(chatId, documentId, caption, options);
+            const timeoutMs = parseTimeoutMs(
+                process.env.RUBIKA_DOCUMENT_SEND_TIMEOUT_MS,
+                DEFAULT_RUBIKA_DOCUMENT_SEND_TIMEOUT_MS
+            );
+            const response = await withTimeout(
+                bot.sendFile(chatId, documentId, caption, options),
+                timeoutMs,
+                'Rubika sendDocument'
+            );
             if (!response.data || !response.data.message_id) {
                 throw new Error(`Rubika sendFile(document) did not return message_id: ${JSON.stringify(response)}`);
             }
