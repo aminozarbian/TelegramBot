@@ -83,6 +83,7 @@ const execute = async (schedule) => {
             const priceBase = parseNum(product.price || raw.bArzehRadifMab);
             const supplyAmount = parseNum(product.supplyAmount || raw.bArzehRadifTedadMahmooleh);
             const row = [
+                product.offeringDate || raw.bArzehTarArzeh || '',
                 product.name || raw.bArzehNamKala || '',
                 product.contractType || raw.xContractKindSharh || '',
                 numberFormat(priceBase),
@@ -90,7 +91,6 @@ const execute = async (schedule) => {
                 product.supplier || raw.ArzehKonandeh || '',
                 product.settlementType || raw.bArzehRadifTasviehTypeSharh || '',
                 product.deliveryDate || raw.bArzehRadifTarTahvil || '',
-                product.offeringDate || raw.bArzehTarArzeh || '',
                 product.code || raw.bArzehCodOfferK || ''
             ];
 
