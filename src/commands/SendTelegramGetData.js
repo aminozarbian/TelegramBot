@@ -94,12 +94,12 @@ const execute = async (schedule) => {
                 product.code || raw.bArzehCodOfferK || ''
             ];
 
-            if (/.*بریکت.*/i.test(row[0])) continue;
+            if (/.*بریکت.*/i.test(row[1])) continue;
 
-            if (new RegExp(`.*${searchName}.*`, 'i').test(row[0])) {
+            if (new RegExp(`.*${searchName}.*`, 'i').test(row[1])) {
                 productsOriginName.push(row);
                 const rowWithTotal = [...row];
-                rowWithTotal[9] = priceBase * supplyAmount;
+                rowWithTotal[10] = priceBase * supplyAmount;
                 productsExistsName.push(rowWithTotal);
             }
         }
@@ -147,27 +147,27 @@ const execute = async (schedule) => {
         }
 
         const etebari = 'اعتبار';
-        // Row indices: 0=نام کالا, 1=نوع قرارداد, 2=قیمت پایه, 3=حجم, 4=عرضه کننده, 5=نوع تسویه, 6=تاریخ تحویل, 7=تاریخ عرضه, 8=کد عرضه, 9=value (computed)
-        const sumArze = productsExistsName.reduce((s, item) => s + (parseNum(item[3]) || 0), 0);
+        // Row indices: 0=تاریخ عرضه, 1=نام کالا, 2=نوع قرارداد, 3=قیمت پایه, 4=حجم, 5=عرضه کننده, 6=نوع تسویه, 7=تاریخ تحویل, 8=کد عرضه, 9=value (computed)
+        const sumArze = productsExistsName.reduce((s, item) => s + (parseNum(item[4]) || 0), 0);
 
         const message = [
             displayName,
             convertNumbersToFarsi(nowDate),
             convertNumbersToFarsi(numberFormat(sumArze)),
             convertNumbersToFarsi(numberFormat(
-                productsExistsName.reduce((s, item) => s + (String(item[1]).trim() === 'نقدی' ? (parseNum(item[3]) || 0) : 0), 0)
+                productsExistsName.reduce((s, item) => s + (String(item[2]).trim() === 'نقدی' ? (parseNum(item[4]) || 0) : 0), 0)
             )),
             convertNumbersToFarsi(numberFormat(
-                productsExistsName.reduce((s, item) => s + (String(item[1]).trim() === 'سلف' ? (parseNum(item[3]) || 0) : 0), 0)
+                productsExistsName.reduce((s, item) => s + (String(item[2]).trim() === 'سلف' ? (parseNum(item[4]) || 0) : 0), 0)
             )),
             convertNumbersToFarsi(numberFormat(
-                productsExistsName.reduce((s, item) => s + (new RegExp(`.*${etebari}.*`, 'i').test(String(item[5]).trim()) ? (parseNum(item[3]) || 0) : 0), 0)
+                productsExistsName.reduce((s, item) => s + (new RegExp(`.*${etebari}.*`, 'i').test(String(item[6]).trim()) ? (parseNum(item[4]) || 0) : 0), 0)
             )),
             convertNumbersToFarsi(numberFormat(
-                productsExistsName.reduce((s, item) => s + (String(item[5]).trim() === 'نقدی' ? (parseNum(item[3]) || 0) : 0), 0)
+                productsExistsName.reduce((s, item) => s + (String(item[6]).trim() === 'نقدی' ? (parseNum(item[4]) || 0) : 0), 0)
             )),
             convertNumbersToFarsi(numberFormat(
-                sumArze > 0 ? Math.round(productsExistsName.reduce((s, item) => s + (Number(item[9]) || 0), 0) / sumArze) : 0
+                sumArze > 0 ? Math.round(productsExistsName.reduce((s, item) => s + (Number(item[10]) || 0), 0) / sumArze) : 0
             )),
         ];
 
