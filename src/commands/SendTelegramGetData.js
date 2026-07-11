@@ -181,13 +181,17 @@ const execute = async (schedule) => {
         }
 
         try {
+            // Reserve cache before send so a slow/timeout upload is not retried by the scheduler.
+            cache.set(cacheKey, true);
+
             const result = await dispatchMessage(schedule._id, typeMessage, {
                 data: message,
                 path: [filePath],
             });
 
-            if (result && result.success && result.sent) {
-                cache.set(cacheKey, true);
+            if (!result || !result.success || !result.sent) {
+                cache.delete(cacheKey);
+            } else {
                 setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
             }
 

@@ -12,6 +12,14 @@ const { getPlatformSender } = require('../jobs/platform');
 const { resolveProperties, getProperty, stripHtml } = require('../utils/helpers');
 const logger = require('../utils/logger');
 const DEFAULT_SEND_TIMEOUT_MS = 20000;
+const DEFAULT_FILE_SEND_TIMEOUT_MS = 120000;
+
+function getSendTimeoutMs(typeMessage) {
+    if (typeMessage && (typeMessage.type === 'document' || typeMessage.type === 'file')) {
+        return parseTimeoutMs(process.env.PLATFORM_FILE_SEND_TIMEOUT_MS, DEFAULT_FILE_SEND_TIMEOUT_MS);
+    }
+    return parseTimeoutMs(process.env.PLATFORM_SEND_TIMEOUT_MS, DEFAULT_SEND_TIMEOUT_MS);
+}
 
 function parseTimeoutMs(value, fallback) {
     if (value === undefined || value === null || value === '') return fallback;
@@ -175,7 +183,7 @@ const dispatchMessage = async (scheduleId, typeMessageName, options = {}) => {
         }
 
         logger.info(`Dispatching ${typeMessage.type} to ${dataMessage.chatId} via ${sendMethodName}`);
-        const sendTimeoutMs = parseTimeoutMs(process.env.PLATFORM_SEND_TIMEOUT_MS, DEFAULT_SEND_TIMEOUT_MS);
+        const sendTimeoutMs = getSendTimeoutMs(typeMessage);
         await withTimeout(
             sendFn(sender, dataMessage, platform),
             sendTimeoutMs,

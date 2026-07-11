@@ -88,6 +88,11 @@ const sendDocument = async (chatId, docPath, caption) => {
             return;
         } catch (error) {
             logger.error(`Error sending document (attempt ${attempt}): ${error.message}`);
+            const isTimeout = /timed out/i.test(error.message);
+            if (isTimeout) {
+                // Telegram may have accepted the upload; retrying would duplicate the PDF.
+                throw error;
+            }
             if (attempt >= FILE_SEND_MAX_ATTEMPTS) throw error;
             await sleep(FILE_SEND_RETRY_DELAY_MS);
         }

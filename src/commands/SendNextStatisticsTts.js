@@ -180,6 +180,10 @@ const execute = async (schedule) => {
             return { success: true, sent: false, reason: 'Cached' };
         }
 
+        if (!force) {
+            cache.set(cacheKey, true);
+        }
+
         const formatted = moment().format('dddd مورخ jDD jMMMM jYYYY');
         const reportName = `آمار_معاملات_بعد_بورس_${displayName}_${formatted}`;
 
@@ -218,14 +222,26 @@ const execute = async (schedule) => {
             convertNumbersToFarsi(percentChange(mianginMoamelatNow, mianginMoamelatAmarMoamelat))
         ];
 
-        const typeMessage = fileType === 'img' ? 'captions_etela_bors_img' : 'captions_etela_bors';
+        let typeMessage;
+        if (fileType === 'img') {
+            typeMessage = 'captions_etela_bors_img';
+        } else if (fileType === 'pdf') {
+            typeMessage = 'captions_etela_bors_pdf';
+        } else {
+            typeMessage = 'captions_etela_bors';
+        }
+
+        cache.set(cacheKey, true);
         const result = await dispatchMessage(schedule._id, typeMessage, {
             data: message,
             path: [filePath]
         });
 
-        cache.set(cacheKey, true);
-        setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+        if (!result || !result.success || !result.sent) {
+            cache.delete(cacheKey);
+        } else {
+            setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+        }
 
         logger.info(`SendNextStatisticsTts completed: ${JSON.stringify(result)}`);
         return result;
