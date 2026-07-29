@@ -1,7 +1,11 @@
 /**
  * Helper utilities - mirrors Laravel's helper functions
  */
+const fs = require('fs');
+const path = require('path');
 const CommandPropertyList = require('../models/CommandPropertyList');
+
+const STICKER_DIR = path.join(__dirname, '../../stickers');
 
 /**
  * Convert English/Arabic numerals to Persian (Farsi) numerals
@@ -108,6 +112,77 @@ const getProperty = (resolvedProps, alias, defaultValue = null) => {
     return val;
 };
 
+/**
+ * Resolve a sticker property to a local file path when possible.
+ * Supports absolute paths, stickers/start.webp, or bare names like start.webp / start.
+ * @param {string} stickerValue
+ * @returns {string}
+ */
+const resolveStickerPath = (stickerValue) => {
+    if (!stickerValue || typeof stickerValue !== 'string') return stickerValue;
+
+    const trimmed = stickerValue.trim();
+    if (fs.existsSync(trimmed)) return trimmed;
+
+    const basename = path.basename(trimmed);
+    const candidates = [
+        path.join(STICKER_DIR, trimmed),
+        path.join(STICKER_DIR, basename),
+    ];
+
+    if (!basename.includes('.')) {
+        candidates.push(path.join(STICKER_DIR, `${basename}.webp`));
+    }
+
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) return candidate;
+    }
+
+    return trimmed;
+};
+
+/**
+ * Telegram may accept a file upload but drop the connection before our client gets a response.
+ */
+const isAmbiguousTelegramUploadError = (message) => {
+    if (!message) return false;
+    return /timed out|ECONNRESET|ECONNREFUSED|socket hang up|EPIPE|ETIMEDOUT|network/i.test(String(message));
+};
+
+/**
+ * Keep cache when upload outcome is uncertain so the scheduler does not send duplicate PDFs.
+ */
+const finalizeReportSendCache = (cache, cacheKey, result, context = {}) => {
+    const { logPdfStep, logPdfSkipped } = require('./pdfSendDiagnostic');
+    const cmd = context.command || 'report';
+    const scheduleId = context.scheduleId;
+
+    if (result && result.success && result.sent) {
+        logPdfStep(cmd, 'Dispatch succeeded, cache kept 24h', { scheduleId, cacheKey, chatId: result.chatId });
+        setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+        return;
+    }
+
+    if (result?.skipped) {
+        logPdfSkipped(cmd, result.reason || 'Dispatch skipped by filter', { scheduleId, cacheKey, result });
+        cache.delete(cacheKey);
+        return;
+    }
+
+    if (isAmbiguousTelegramUploadError(result?.error)) {
+        const logger = require('./logger');
+        logger.warn(`Telegram upload outcome uncertain; keeping send cache to avoid duplicate PDF: ${result?.error}`);
+        logPdfSkipped(cmd, `Upload uncertain (keeping cache): ${result?.error}`, { scheduleId, cacheKey });
+        setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
+        return;
+    }
+
+    logPdfSkipped(cmd, `Dispatch failed, cache cleared: ${result?.error || 'unknown'}`, {
+        scheduleId, cacheKey, result,
+    });
+    cache.delete(cacheKey);
+};
+
 module.exports = {
     convertNumbersToFarsi,
     stripHtml,
@@ -116,4 +191,7 @@ module.exports = {
     clearPropertyListCache,
     resolveProperties,
     getProperty,
+    resolveStickerPath,
+    isAmbiguousTelegramUploadError,
+    finalizeReportSendCache,
 };

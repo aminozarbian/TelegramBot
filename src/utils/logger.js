@@ -1,4 +1,11 @@
+const path = require('path');
+const fs = require('fs');
 const winston = require('winston');
+
+const LOG_DIR = path.join(__dirname, '../../logs');
+if (!fs.existsSync(LOG_DIR)) {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+}
 
 const logger = winston.createLogger({
     level: 'info',
@@ -7,7 +14,14 @@ const logger = winston.createLogger({
         winston.format.json()
     ),
     transports: [
-        new winston.transports.File({ filename: 'error.log', level: 'error' }),
+        new winston.transports.File({
+            filename: path.join(LOG_DIR, 'error.log'),
+            level: 'error',
+        }),
+        new winston.transports.File({
+            filename: path.join(LOG_DIR, 'app.log'),
+            level: 'info',
+        }),
     ],
 });
 

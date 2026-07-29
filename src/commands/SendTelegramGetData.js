@@ -14,9 +14,12 @@ const crypto = require('crypto');
 const Product = require('../models/Product');
 const { generateImage, generatePdf } = require('../services/generator');
 const { dispatchMessage } = require('./SendTelegramTtsGetData');
-const { resolveProperties, getProperty, convertNumbersToFarsi, numberFormat } = require('../utils/helpers');
+const { resolveProperties, getProperty, convertNumbersToFarsi, numberFormat, finalizeReportSendCache } = require('../utils/helpers');
 const { getPlatformSender } = require('../jobs/platform');
 const logger = require('../utils/logger');
+const { logPdfStep, logPdfSkipped, logPdfError } = require('../utils/pdfSendDiagnostic');
+
+const COMMAND = 'SendTelegramGetData';
 
 const cache = new Map();
 const inFlight = new Set();
@@ -34,7 +37,9 @@ const SUPPLY_HEADERS = [
 ];
 
 const execute = async (schedule) => {
+    const scheduleId = String(schedule._id);
     logger.info('Executing SendTelegramGetData');
+    logPdfStep(COMMAND, 'Started', { scheduleId });
 
     try {
         const props = await resolveProperties(schedule.command_properties);
@@ -44,8 +49,18 @@ const execute = async (schedule) => {
         const chanelId = getProperty(props, 'chanel_id');
         const rememberType = getProperty(props, 'remember_type', 'عملیات');
         const showSearches = getProperty(props, 'show_searches');
+        const platform = getProperty(props, 'platform', 'Telegram');
+
+        logPdfStep(COMMAND, 'Properties resolved', {
+            scheduleId,
+            fileType,
+            chanelId: chanelId || '(missing)',
+            showSearches: showSearches || '(missing)',
+            date: dateValue || '(default tomorrow)',
+        });
 
         if (!showSearches) {
+            logPdfSkipped(COMMAND, 'No show_searches property, using fallback', { scheduleId });
             logger.warn('SendTelegramGetData: No show_searches property, using fallback');
             return await executeFallback(schedule);
         }
@@ -61,9 +76,12 @@ const execute = async (schedule) => {
         });
 
         if (products.length === 0) {
+            logPdfSkipped(COMMAND, 'No products in database for date', { scheduleId, nowDate, categoryId: 117 });
             logger.info(`SendTelegramGetData: No products found for date ${nowDate}`);
             return { success: true, sent: false, reason: 'No products' };
         }
+
+        logPdfStep(COMMAND, 'Products loaded', { scheduleId, nowDate, productCount: products.length });
 
         const filterAndShow = showSearches.split(';');
         const searchName = filterAndShow[0];
@@ -105,6 +123,9 @@ const execute = async (schedule) => {
         }
 
         if (productsExistsName.length === 0) {
+            logPdfSkipped(COMMAND, 'No products match show_searches filter', {
+                scheduleId, nowDate, searchName, totalProducts: products.length,
+            });
             logger.info(`SendTelegramGetData: No products matching "${searchName}" for ${nowDate}`);
             return { success: true, sent: false, reason: `No products matching ${searchName}` };
         }
@@ -116,11 +137,13 @@ const execute = async (schedule) => {
             .digest('hex');
 
         if (cache.has(cacheKey)) {
+            logPdfSkipped(COMMAND, 'Already sent (in-memory cache)', { scheduleId, cacheKey, searchName, fileType });
             logger.info('SendTelegramGetData: Data already sent (cached), skipping');
             return { success: true, sent: false, reason: 'Already sent (cached)' };
         }
 
         if (inFlight.has(cacheKey)) {
+            logPdfSkipped(COMMAND, 'Send already in progress', { scheduleId, cacheKey });
             logger.info('SendTelegramGetData: Similar send already in progress, skipping duplicate execution');
             return { success: true, sent: false, reason: 'Already sending (in-flight)' };
         }
@@ -140,11 +163,16 @@ const execute = async (schedule) => {
         let filePath;
         if (fileType === 'pdf') {
             filePath = path.join(storageDir, `ArtaFoolad_${timestamp}.pdf`);
+            logPdfStep(COMMAND, 'Generating PDF', { scheduleId, filePath, rowCount: productsOriginName.length });
             await generatePdf(SUPPLY_HEADERS, productsOriginName, filePath);
         } else {
             filePath = path.join(storageDir, `ArtaFoolad_${timestamp}.png`);
+            logPdfStep(COMMAND, 'Generating image', { scheduleId, filePath, rowCount: productsOriginName.length });
             await generateImage(SUPPLY_HEADERS, productsOriginName, filePath);
         }
+
+        const fileSize = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
+        logPdfStep(COMMAND, 'File generated', { scheduleId, filePath, fileSize, fileType });
 
         const etebari = 'اعتبار';
         // Row indices: 0=تاریخ عرضه, 1=نام کالا, 2=نوع قرارداد, 3=قیمت پایه, 4=حجم, 5=عرضه کننده, 6=نوع تسویه, 7=تاریخ تحویل, 8=کد عرضه, 9=value (computed)
@@ -181,19 +209,23 @@ const execute = async (schedule) => {
         }
 
         try {
-            // Reserve cache before send so a slow/timeout upload is not retried by the scheduler.
             cache.set(cacheKey, true);
+
+            if (platform === 'Telegram') {
+                logPdfStep(COMMAND, 'Sending start sticker before supply report', { scheduleId });
+                await dispatchMessage(schedule._id, 'sticker_start');
+            }
+
+            logPdfStep(COMMAND, 'Calling dispatchMessage', {
+                scheduleId, typeMessage, filePath, chanelId, matchedRows: productsExistsName.length,
+            });
 
             const result = await dispatchMessage(schedule._id, typeMessage, {
                 data: message,
                 path: [filePath],
             });
 
-            if (!result || !result.success || !result.sent) {
-                cache.delete(cacheKey);
-            } else {
-                setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
-            }
+            finalizeReportSendCache(cache, cacheKey, result, { command: COMMAND, scheduleId });
 
             logger.info(`SendTelegramGetData completed: ${JSON.stringify(result)}`);
             return result;
@@ -202,6 +234,7 @@ const execute = async (schedule) => {
         }
 
     } catch (error) {
+        logPdfError(COMMAND, 'execute', error, { scheduleId: String(schedule._id) });
         logger.error(`SendTelegramGetData failed: ${error.message}`);
         return { success: false, error: error.message };
     }

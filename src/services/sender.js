@@ -2,13 +2,16 @@ const { Telegraf } = require('telegraf');
 const fs = require('fs');
 const path = require('path');
 const logger = require('../utils/logger');
+const { logPdfStep, logPdfError } = require('../utils/pdfSendDiagnostic');
 
 let bot;
 const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const FILE_SEND_MAX_ATTEMPTS = 5;
 const FILE_SEND_RETRY_DELAY_MS = 60 * 1000;
 const STICKER_SEND_MAX_ATTEMPTS = 5;
-const DEFAULT_TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS = 60000;
+const DEFAULT_TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS = 180000;
+
+const documentSendInFlight = new Map();
 
 function parseTimeoutMs(value, fallback) {
     if (value === undefined || value === null || value === '') return fallback;
@@ -26,10 +29,15 @@ function withTimeout(promise, timeoutMs, label) {
 }
 
 const initBot = () => {
-    if (!bot && process.env.TELEGRAM_BOT_TOKEN) {
+    if (!process.env.TELEGRAM_BOT_TOKEN) {
+        logPdfError('sender', 'initBot', new Error('TELEGRAM_BOT_TOKEN is not set in environment'));
+        return false;
+    }
+    if (!bot) {
         bot = new Telegraf(process.env.TELEGRAM_BOT_TOKEN);
         logger.info('Telegram Bot initialized');
     }
+    return true;
 };
 
 const sendMessage = async (chatId, text) => {
@@ -66,43 +74,58 @@ const sendPhoto = async (chatId, photoPath, caption) => {
 };
 
 const sendDocument = async (chatId, docPath, caption) => {
-    initBot();
+    if (!initBot()) {
+        throw new Error('Telegram bot not initialized: TELEGRAM_BOT_TOKEN missing');
+    }
     if (!fs.existsSync(docPath)) {
+        logPdfError('sender', 'sendDocument', new Error(`Document not found at ${docPath}`), { chatId, docPath });
         throw new Error(`Document not found at ${docPath}`);
     }
 
-    let attempt = 0;
-    while (attempt < FILE_SEND_MAX_ATTEMPTS) {
-        attempt += 1;
+    const fileSize = fs.statSync(docPath).size;
+    const flightKey = `${chatId}:${docPath}`;
+    if (documentSendInFlight.has(flightKey)) {
+        logPdfStep('sender', 'Waiting for in-flight document upload', { chatId, docPath, fileSize });
+        logger.info(`Document upload already in progress for ${chatId}, waiting for existing request`);
+        return documentSendInFlight.get(flightKey);
+    }
+
+    const sendPromise = (async () => {
+        const timeoutMs = parseTimeoutMs(
+            process.env.TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS,
+            DEFAULT_TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS
+        );
+
         try {
-            const timeoutMs = parseTimeoutMs(
-                process.env.TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS,
-                DEFAULT_TELEGRAM_DOCUMENT_SEND_TIMEOUT_MS
-            );
+            logPdfStep('sender', 'Uploading document to Telegram', { chatId, docPath, fileSize, timeoutMs });
+            logger.info(`Sending document to ${chatId} (timeout ${timeoutMs}ms, size ${fileSize} bytes)`);
             await withTimeout(
                 bot.telegram.sendDocument(chatId, { source: docPath }, { caption: caption, parse_mode: 'Markdown' }),
                 timeoutMs,
                 'Telegram sendDocument'
             );
+            logPdfStep('sender', 'Document upload confirmed by Telegram', { chatId, docPath, fileSize });
             logger.info(`Document sent to ${chatId}`);
-            return;
         } catch (error) {
-            logger.error(`Error sending document (attempt ${attempt}): ${error.message}`);
-            const isTimeout = /timed out/i.test(error.message);
-            if (isTimeout) {
-                // Telegram may have accepted the upload; retrying would duplicate the PDF.
-                throw error;
-            }
-            if (attempt >= FILE_SEND_MAX_ATTEMPTS) throw error;
-            await sleep(FILE_SEND_RETRY_DELAY_MS);
+            logPdfError('sender', 'sendDocument', error, { chatId, docPath, fileSize, timeoutMs });
+            logger.error(`Error sending document: ${error.message}`);
+            throw error;
+        } finally {
+            documentSendInFlight.delete(flightKey);
         }
-    }
+    })();
+
+    documentSendInFlight.set(flightKey, sendPromise);
+    return sendPromise;
 };
 
 const sendSticker = async (chatId, stickerPath) => {
     initBot();
     const isLocalSticker = typeof stickerPath === 'string' && fs.existsSync(stickerPath);
-    const isStickerFolderFile = isLocalSticker && stickerPath.includes(`${path.sep}sticker${path.sep}`);
+    const isStickerFolderFile = isLocalSticker && (
+        stickerPath.includes(`${path.sep}sticker${path.sep}`)
+        || stickerPath.includes(`${path.sep}stickers${path.sep}`)
+    );
     let attempt = 0;
 
     while (attempt < STICKER_SEND_MAX_ATTEMPTS) {

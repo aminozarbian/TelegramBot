@@ -5,8 +5,16 @@ const ALLOWED_INSTRUMENT_KEYWORDS = [
     'میلگرد',
 ];
 
+const DISALLOWED_INSTRUMENT_KEYWORDS = [
+    'شمش روی',
+];
+
 const shouldPersistLiveTrade = (instrumentName) => {
     if (!instrumentName || typeof instrumentName !== 'string') {
+        return false;
+    }
+
+    if (DISALLOWED_INSTRUMENT_KEYWORDS.some((keyword) => instrumentName.includes(keyword))) {
         return false;
     }
 
@@ -15,5 +23,6 @@ const shouldPersistLiveTrade = (instrumentName) => {
 
 module.exports = {
     ALLOWED_INSTRUMENT_KEYWORDS,
+    DISALLOWED_INSTRUMENT_KEYWORDS,
     shouldPersistLiveTrade,
 };

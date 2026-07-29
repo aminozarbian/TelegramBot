@@ -6,6 +6,13 @@ const { getCommand } = require('../commands');
 require('../models/TelegramItem');
 require('../models/CommandProperty');
 const logger = require('../utils/logger');
+const { logPdfStep, logPdfSkipped, logPdfError, logPdfSent } = require('../utils/pdfSendDiagnostic');
+
+const PDF_COMMAND_TYPES = new Set([
+    'App\\Console\\Commands\\SendTelegramGetData',
+    'App\\Console\\Commands\\SendTelegramTransactionData',
+    'App\\Console\\Commands\\SendNextStatisticsTts',
+]);
 
 /**
  * Process a scheduled job by dispatching the appropriate command
@@ -33,6 +40,19 @@ const processJob = async (scheduleId) => {
         }
 
         const result = await command.execute(schedule);
+
+        if (PDF_COMMAND_TYPES.has(commandType)) {
+            const sid = String(scheduleId);
+            if (result?.sent) {
+                logPdfSent(commandType, { scheduleId: sid, result });
+            } else if (result?.success === false) {
+                logPdfError(commandType, 'execute', result.error || 'Command failed', { scheduleId: sid, result });
+            } else if (result?.sent === false) {
+                logPdfSkipped(commandType, result.reason || result.note || 'Not sent', { scheduleId: sid, result });
+            } else {
+                logPdfStep(commandType, 'Command finished', { scheduleId: sid, result });
+            }
+        }
 
         if (result && result.success) {
             logger.info(`Command ${commandType} completed successfully`);

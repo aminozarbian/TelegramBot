@@ -14,8 +14,11 @@ const LiveTrade = require('../models/LiveTrade');
 const { getTransactionDataRaw } = require('../services/fetcher');
 const { generateImage, generatePdf } = require('../services/generator');
 const { dispatchMessage } = require('./SendTelegramTtsGetData');
-const { resolveProperties, getProperty, convertNumbersToFarsi, numberFormat } = require('../utils/helpers');
+const { resolveProperties, getProperty, convertNumbersToFarsi, numberFormat, finalizeReportSendCache } = require('../utils/helpers');
 const logger = require('../utils/logger');
+const { logPdfStep, logPdfSkipped, logPdfError } = require('../utils/pdfSendDiagnostic');
+
+const COMMAND = 'SendNextStatisticsTts';
 
 const cache = new Map();
 
@@ -144,7 +147,9 @@ async function getTts(etelaiFilter, searchName) {
 }
 
 const execute = async (schedule) => {
+    const scheduleId = String(schedule._id);
     logger.info('Executing SendNextStatisticsTts');
+    logPdfStep(COMMAND, 'Started', { scheduleId });
 
     try {
         const props = await resolveProperties(schedule.command_properties || []);
@@ -152,8 +157,14 @@ const execute = async (schedule) => {
         const fileType = getProperty(props, 'file_type', 'pdf');
         const dateSubWeekProp = getProperty(props, 'date');
         const force = getProperty(props, 'force') === true || getProperty(props, 'force') === '1';
+        const chanelId = getProperty(props, 'chanel_id');
+
+        logPdfStep(COMMAND, 'Properties resolved', {
+            scheduleId, fileType, chanelId: chanelId || '(missing)', showSearches: showSearches || '(missing)', force,
+        });
 
         if (!showSearches) {
+            logPdfSkipped(COMMAND, 'Missing show_searches property', { scheduleId });
             logger.warn('SendNextStatisticsTts: No show_searches property');
             return { success: false, error: 'Missing show_searches property' };
         }
@@ -170,12 +181,14 @@ const execute = async (schedule) => {
         const tts = await getTts(etelaiFilter, showSearches);
 
         if (tts.length === 0) {
+            logPdfSkipped(COMMAND, 'No TTS data for today', { scheduleId, etelaiCount: etelaiFilter.length });
             logger.info('SendNextStatisticsTts: No TTS data, skipping');
             return { success: true, sent: false, reason: 'No TTS data' };
         }
 
         const cacheKey = crypto.createHash('md5').update(JSON.stringify(tts) + schedule._id).digest('hex');
         if (!force && cache.has(cacheKey)) {
+            logPdfSkipped(COMMAND, 'Already sent (in-memory cache)', { scheduleId, cacheKey });
             logger.info('SendNextStatisticsTts: Already sent (cached), skipping');
             return { success: true, sent: false, reason: 'Cached' };
         }
@@ -195,10 +208,14 @@ const execute = async (schedule) => {
         if (fileType === 'img') {
             filePath = path.join(storageDir, `next_tts_${Date.now()}.png`);
             await generateImage(HEADER, docData, filePath);
+
         } else {
             filePath = path.join(storageDir, `next_tts_${Date.now()}.pdf`);
             await generatePdf(HEADER, docData, filePath);
         }
+
+        const fileSize = fs.existsSync(filePath) ? fs.statSync(filePath).size : 0;
+        logPdfStep(COMMAND, 'File generated', { scheduleId, filePath, fileSize, fileType, rowCount: docData.length });
 
         const sumArze = etelaiFilter.reduce((s, r) => s + (r.supplyAmount || 0), 0);
         const hajmKoleMoamelatNow = tts.reduce((s, r) => s + parseNum(r[11]), 0);
@@ -232,20 +249,18 @@ const execute = async (schedule) => {
         }
 
         cache.set(cacheKey, true);
+        logPdfStep(COMMAND, 'Calling dispatchMessage', { scheduleId, typeMessage, filePath, chanelId });
         const result = await dispatchMessage(schedule._id, typeMessage, {
             data: message,
             path: [filePath]
         });
 
-        if (!result || !result.success || !result.sent) {
-            cache.delete(cacheKey);
-        } else {
-            setTimeout(() => cache.delete(cacheKey), 24 * 60 * 60 * 1000);
-        }
+        finalizeReportSendCache(cache, cacheKey, result, { command: COMMAND, scheduleId });
 
         logger.info(`SendNextStatisticsTts completed: ${JSON.stringify(result)}`);
         return result;
     } catch (error) {
+        logPdfError(COMMAND, 'execute', error, { scheduleId: String(schedule._id) });
         logger.error(`SendNextStatisticsTts failed: ${error.message}`);
         return { success: false, error: error.message };
     }
